@@ -89,6 +89,25 @@ class TestSourceIntegrity(unittest.TestCase):
         with open(readme_path, "r", encoding="utf-8") as f:
             cls.readme = f.read()
 
+    def test_ci_runs_tests_on_every_pull_request(self):
+        """The workflow must run `make test` for every PR and for pushes to main."""
+        path = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
+        with open(path, "r", encoding="utf-8") as f:
+            workflow = f.read()
+
+        triggers = workflow.split("\njobs:", 1)[0]
+        self.assertRegex(
+            triggers, r"(?m)^  pull_request:\s*$",
+            "CI must trigger on every pull request, with no branch or path filter",
+        )
+        self.assertRegex(
+            triggers, r"(?m)^  push:\n    branches: \[main\]$",
+            "CI must also run on pushes to main",
+        )
+        self.assertNotIn("schedule:", triggers)
+        self.assertRegex(workflow, r"(?m)^\s+run: make test$")
+        self.assertNotIn("continue-on-error", workflow)
+
     def test_release_version_agrees_everywhere(self):
         """dkms.conf, the module VERSION string, and every README path must name one version."""
         dkms = re.findall(r'^PACKAGE_VERSION="([^"]+)"$', self.dkms_conf, re.MULTILINE)
