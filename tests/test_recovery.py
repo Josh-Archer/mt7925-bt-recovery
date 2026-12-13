@@ -159,6 +159,20 @@ class TestSourceIntegrity(unittest.TestCase):
         # the fallback include.
         self.assertIn((6, 11), kernels)
 
+    def test_kernel_matrix_builds_with_and_without_dev_coredump(self):
+        """Distribution kernels set CONFIG_DEV_COREDUMP and defconfig does not; both must build."""
+        path = os.path.join(REPO_ROOT, "scripts", "build-against-kernel.sh")
+        with open(path, "r", encoding="utf-8") as f:
+            script = f.read()
+        calls = re.findall(r"(?m)^\s*build_module ([yn])$", script)
+        self.assertEqual(calls, ["n", "y"])
+        # The second build must fail rather than silently repeat the first.
+        self.assertIn('error: could not enable CONFIG_DEV_COREDUMP', script)
+        self.assertLess(
+            script.index("could not enable CONFIG_DEV_COREDUMP"),
+            script.rindex("build_module y"),
+        )
+
     def test_readme_lists_the_kernels_ci_builds(self):
         match = re.search(r"^## Requirements\n(.*?)(?=^## )", self.readme, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match, "README must have a Requirements section")

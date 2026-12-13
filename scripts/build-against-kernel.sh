@@ -11,6 +11,8 @@
 # symbols the module imports. KBUILD_MODPOST_WARN=1 turns those into warnings.
 # This proves that the source compiles and links into a .ko for that kernel;
 # it does not prove that the imported symbols exist there.
+#
+# The module is built twice, without and with CONFIG_DEV_COREDUMP.
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
@@ -54,36 +56,67 @@ make -C "$kdir" -s defconfig
 make -C "$kdir" -s olddefconfig
 grep -E '^CONFIG_BT_MTK=[ym]$' "$kdir/.config"
 grep -E '^CONFIG_BT_HCIBTUSB_MTK=y$' "$kdir/.config"
-# Both settings must build. Linux 6.4 only declares hdev->dump with
-# CONFIG_DEV_COREDUMP, and defconfig leaves it off there.
-grep -E '^(# )?CONFIG_DEV_COREDUMP[= ]' "$kdir/.config" || echo "CONFIG_DEV_COREDUMP is not set"
-make -C "$kdir" -s -j"$jobs" modules_prepare
 
-prepared="$(make -C "$kdir" -s kernelrelease)"
-if [[ "$prepared" != "$version"* ]]; then
-	echo "error: prepared tree reports $prepared, expected $version" >&2
-	exit 1
+# Build the module against the tree as it is now configured and check the
+# result. $1 says whether CONFIG_DEV_COREDUMP is on ("y") or off ("n").
+build_module() {
+	local coredump="$1" prepared ko="$repo/btmtk.ko"
+
+	make -C "$kdir" -s -j"$jobs" modules_prepare
+	prepared="$(make -C "$kdir" -s kernelrelease)"
+	if [[ "$prepared" != "$version"* ]]; then
+		echo "error: prepared tree reports $prepared, expected $version" >&2
+		exit 1
+	fi
+
+	make -C "$kdir" M="$repo" clean
+	make -C "$kdir" M="$repo" -j"$jobs" KBUILD_MODPOST_WARN=1 modules
+	if [[ ! -f "$ko" ]]; then
+		echo "error: $ko was not produced" >&2
+		exit 1
+	fi
+
+	# The module must have been built for this kernel and must contain the
+	# USB path. Read the strings directly so the check does not depend on
+	# kmod.
+	if ! grep -a -q "vermagic=$prepared " "$ko"; then
+		echo "error: btmtk.ko vermagic does not name $prepared" >&2
+		exit 1
+	fi
+	if ! grep -a -q "btmtk_usb_setup" "$ko"; then
+		echo "error: btmtk.ko has no USB setup path; CONFIG_BT_HCIBTUSB_MTK was not applied" >&2
+		exit 1
+	fi
+	# hci_devcd_init() is an inline stub without CONFIG_DEV_COREDUMP and an
+	# imported symbol with it, so its name shows which coredump path was
+	# compiled.
+	if [[ "$coredump" == y ]] && ! grep -a -q "hci_devcd_init" "$ko"; then
+		echo "error: btmtk.ko does not call hci_devcd_init; the coredump path was not compiled" >&2
+		exit 1
+	fi
+	if [[ "$coredump" == n ]] && grep -a -q "hci_devcd_init" "$ko"; then
+		echo "error: btmtk.ko calls hci_devcd_init although CONFIG_DEV_COREDUMP is off" >&2
+		exit 1
+	fi
+
+	echo "ok: btmtk.ko builds against Linux $prepared (CONFIG_DEV_COREDUMP=$coredump)"
+	make -C "$kdir" M="$repo" clean
+}
+
+# Both CONFIG_DEV_COREDUMP settings must build. Distribution kernels turn it
+# on, which compiles the real coredump path. defconfig leaves it off, and
+# Linux 6.4 only declares hdev->dump when it is on.
+if grep -q '^CONFIG_DEV_COREDUMP=y$' "$kdir/.config"; then
+	echo "note: defconfig enables CONFIG_DEV_COREDUMP; the build without it is skipped"
+else
+	build_module n
+	# DEV_COREDUMP has no prompt; it follows WANT_DEV_COREDUMP, which
+	# REMOTEPROC selects.
+	"$kdir/scripts/config" --file "$kdir/.config" --enable REMOTEPROC
+	make -C "$kdir" -s olddefconfig
+	if ! grep -q '^CONFIG_DEV_COREDUMP=y$' "$kdir/.config"; then
+		echo "error: could not enable CONFIG_DEV_COREDUMP for Linux $version" >&2
+		exit 1
+	fi
 fi
-
-make -C "$kdir" M="$repo" clean
-make -C "$kdir" M="$repo" -j"$jobs" KBUILD_MODPOST_WARN=1 modules
-
-ko="$repo/btmtk.ko"
-if [[ ! -f "$ko" ]]; then
-	echo "error: $ko was not produced" >&2
-	exit 1
-fi
-
-# The module must have been built for this kernel and must contain the USB
-# path. Read the strings directly so the check does not depend on kmod.
-if ! grep -a -q "vermagic=$prepared " "$ko"; then
-	echo "error: btmtk.ko vermagic does not name $prepared" >&2
-	exit 1
-fi
-if ! grep -a -q "btmtk_usb_setup" "$ko"; then
-	echo "error: btmtk.ko has no USB setup path; CONFIG_BT_HCIBTUSB_MTK was not applied" >&2
-	exit 1
-fi
-
-echo "ok: btmtk.ko builds against Linux $prepared"
-make -C "$kdir" M="$repo" clean
+build_module y
