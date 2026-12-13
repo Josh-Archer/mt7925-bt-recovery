@@ -106,6 +106,10 @@ class TestSourceIntegrity(unittest.TestCase):
         )
         self.assertNotIn("schedule:", triggers)
         self.assertRegex(workflow, r"(?m)^\s+run: make test$")
+        self.assertRegex(
+            workflow, r'(?m)^\s+echo "KDIR=\$kdir" >> "\$GITHUB_ENV"$',
+            "CI must pin the kernel build tree instead of using the runner's own kernel",
+        )
         self.assertNotIn("continue-on-error", workflow)
 
     def test_release_version_agrees_everywhere(self):
@@ -1516,8 +1520,16 @@ class TestKernelModuleBuild(unittest.TestCase):
     """Verifies that the out-of-tree module builds cleanly against current kernel headers."""
 
     def test_module_compilation(self):
+        # KDIR selects the kernel build tree, as it does for `make all`. CI sets
+        # it so the build does not depend on the kernel the runner booted.
+        kdir_override = os.environ.get("KDIR")
+        if kdir_override:
+            self.assertTrue(
+                os.path.isdir(kdir_override),
+                f"KDIR is set to {kdir_override}, which is not a directory",
+            )
         kver = subprocess.check_output(["uname", "-r"], text=True).strip()
-        kbuild_dir = f"/lib/modules/{kver}/build"
+        kbuild_dir = kdir_override or f"/lib/modules/{kver}/build"
 
         if not os.path.isdir(kbuild_dir):
             import glob
