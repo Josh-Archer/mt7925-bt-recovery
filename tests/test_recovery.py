@@ -607,7 +607,9 @@ class TestSourceIntegrity(unittest.TestCase):
 
     def test_coredump_timeout_guarded_for_kernels_without_dev_coredump(self):
         """Linux 6.4 has no hdev->dump member unless CONFIG_DEV_COREDUMP is set."""
-        uses = re.findall(r"hdev->dump\b", self.btmtk_c)
+        # Count uses in code only; the comment beside the guard names the member too.
+        code = re.sub(r"/\*[\s\S]*?\*/", "", self.btmtk_c)
+        uses = re.findall(r"hdev->dump\b", code)
         self.assertEqual(len(uses), 1, "hdev->dump must only be used in the guarded block")
         self.assertRegex(
             self.btmtk_c,
