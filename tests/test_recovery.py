@@ -89,6 +89,30 @@ class TestSourceIntegrity(unittest.TestCase):
         with open(readme_path, "r", encoding="utf-8") as f:
             cls.readme = f.read()
 
+    def test_release_version_agrees_everywhere(self):
+        """dkms.conf, the module VERSION string, and every README path must name one version."""
+        dkms = re.findall(r'^PACKAGE_VERSION="([^"]+)"$', self.dkms_conf, re.MULTILINE)
+        self.assertEqual(len(dkms), 1, "dkms.conf must set PACKAGE_VERSION exactly once")
+        version = dkms[0]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$", "PACKAGE_VERSION must be MAJOR.MINOR.PATCH")
+
+        module = re.findall(r'^#define\s+VERSION\s+"([^"]+)"$', self.btmtk_c, re.MULTILINE)
+        self.assertEqual(module, [version], "btmtk.c VERSION must match dkms.conf PACKAGE_VERSION")
+        self.assertIn("MODULE_VERSION(VERSION);", self.btmtk_c)
+
+        # DKMS keys an install by name and version, so a stale README path or -v
+        # argument installs the wrong tree or fails outright.
+        readme_versions = re.findall(
+            r"(?:/usr/src/mt7925-bt-recovery-|-m mt7925-bt-recovery -v )(\d+(?:\.\d+)*)",
+            self.readme,
+        )
+        self.assertGreaterEqual(len(readme_versions), 5, "README install steps must name the version")
+        self.assertEqual(
+            set(readme_versions),
+            {version},
+            "every README source path and dkms -v argument must match dkms.conf PACKAGE_VERSION",
+        )
+
     def test_fw_dl_retry_bounds_defined_in_header(self):
         """Ensure firmware-download retry default and bounds are defined in btmtk.h."""
         expected = {
