@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+    # A release tag gets the same checks, plus a comparison of the tag name
+    # with the version in the tree.
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -40,3 +43,56 @@ jobs:
           echo "KDIR=$kdir" >> "$GITHUB_ENV"
       - name: Run tests
         run: make test
+
+  release-consistency:
+    name: Release consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      # dkms.conf, btmtk.c and the README must name one version. On a tag
+      # push the tag must name it too, so a mismatched release tag fails here.
+      - name: Check that the release version agrees everywhere
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: scripts/check-release-consistency.sh ${RELEASE_TAG:+"$RELEASE_TAG"}
+
+  kernel-matrix:
+    name: Build (Linux ${{ matrix.kernel }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # One kernel per version gate in btmtk.c, plus the newest release of
+        # each side: 6.4 is the supported floor, 6.11 is the last release
+        # with <asm/unaligned.h>, 6.12 the first with <linux/unaligned.h>,
+        # and 7.0 the first with kmalloc_obj(). The SHA-256 values come from
+        # sha256sums.asc on cdn.kernel.org.
+        include:
+          - kernel: 6.4.16
+            sha256: 9626ec84a39ecb009bf11a271dd520941159c165d4e62f82e3a77b79d20ff27d
+          - kernel: 6.6.164
+            sha256: ec336ffa3bea57563b6ef880f7b2c4fa34b1ecb3e99a0fa5c70e2f5091111aa9
+          - kernel: 6.11.11
+            sha256: 62148e7e17f54c4a5ab5e75ad4882682c54bee818948be61a5963234fc0849fc
+          - kernel: 6.12.121
+            sha256: 7b2d2012e6ec4014dd5c4762100e110bc48ee03852ca687afde8a21e85d62608
+          - kernel: 6.18.67
+            sha256: 5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c
+          - kernel: 7.0.14
+            sha256: de9999b784d2293f00d39c62d8f92a08ab8a54bc4e80ffd250a0c09cb07a0f98
+          - kernel: 7.3.8
+            sha256: 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev
+      - name: Build btmtk.ko against Linux ${{ matrix.kernel }}
+        env:
+          KERNEL_VERSION: ${{ matrix.kernel }}
+          KERNEL_SHA256: ${{ matrix.sha256 }}
+        run: scripts/build-against-kernel.sh "$KERNEL_VERSION" "$KERNEL_SHA256"
