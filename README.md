@@ -91,6 +91,58 @@ signing must be configured or the script exits with an error. If only one path
 is configured or a configured file is missing, the script exits with a
 descriptive error. `scripts/sign-module.sh --help` lists all options.
 
+## Upgrade from 0.2.0
+
+0.2.1 fixes an out-of-bounds memory access in 0.2.0. DKMS identifies an
+install by name and version, so adding 0.2.1 does not replace 0.2.0. Remove
+the old version first so that only one version is registered.
+
+Check what is installed:
+
+```bash
+dkms status mt7925-bt-recovery
+```
+
+Remove the old version for every kernel and delete its source tree. Set `OLD`
+to the version `dkms status` printed:
+
+```bash
+OLD=0.2.0
+sudo dkms remove -m mt7925-bt-recovery -v "$OLD" --all
+sudo rm -rf "/usr/src/mt7925-bt-recovery-$OLD"
+```
+
+In your clone of this repository, pull the new sources, then add, build and
+install 0.2.1 (`dkms install` builds the module before installing it):
+
+```bash
+git pull
+sudo install -d /usr/src/mt7925-bt-recovery-0.2.1
+sudo install -m 0644 Makefile dkms.conf btmtk.c btmtk.h /usr/src/mt7925-bt-recovery-0.2.1/
+sudo install -D -m 0755 scripts/sign-module.sh /usr/src/mt7925-bt-recovery-0.2.1/scripts/sign-module.sh
+sudo dkms add -m mt7925-bt-recovery -v 0.2.1
+sudo dkms install -m mt7925-bt-recovery -v 0.2.1
+```
+
+`dkms install` builds for the running kernel only. For another installed
+kernel, run the last command again with `-k <kernel version>`.
+
+With Secure Boot, the new build has to be signed like the old one was. Nothing
+more is needed if DKMS signs modules for you. If you sign by hand, run
+`sign-module.sh sign` again from the 0.2.1 path as shown under
+[Secure Boot](#secure-boot); the MOK certificate is already enrolled, so the
+`enroll` step is not repeated.
+
+The old module stays loaded until it is replaced, so reboot (or run
+`sudo modprobe -r btusb && sudo modprobe btusb`, which drops Bluetooth for a
+moment). Then confirm that only 0.2.1 is registered and that it is the module
+in use:
+
+```bash
+dkms status mt7925-bt-recovery
+cat /sys/module/btmtk/version
+```
+
 ## Module parameters
 
 `fw_dl_retry_count` (unsigned integer, default 3, range 0-10)
