@@ -26,5 +26,17 @@ jobs:
           python3 --version
           gcc --version | head -n 1
           openssl version
+      # Hosted runners boot different kernels from run to run, and some of them
+      # are configured without CONFIG_BT_MTK, where a replacement btmtk.ko
+      # cannot be built. Build against the distribution's generic kernel
+      # headers so every run compiles the same code, USB path included.
+      - name: Install generic kernel headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-headers-generic
+          kdir="$(printf '%s\n' /lib/modules/*-generic/build | sort -V | tail -n 1)"
+          grep -E '^CONFIG_BT_MTK=[ym]$' "$kdir/.config"
+          grep -E '^CONFIG_BT_HCIBTUSB_MTK=y$' "$kdir/.config"
+          echo "KDIR=$kdir" >> "$GITHUB_ENV"
       - name: Run tests
         run: make test
