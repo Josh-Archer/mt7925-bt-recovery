@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # The suite compiles tests/test_retry_logic.c with gcc and generates a
+      # throwaway signing key with openssl; both ship on the runner image.
+      - name: Show tool versions
+        run: |
+          python3 --version
+          gcc --version | head -n 1
+          openssl version
+      - name: Run tests
+        run: make test
