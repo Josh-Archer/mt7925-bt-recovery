@@ -493,8 +493,13 @@ int btmtk_process_coredump(struct hci_dev *hdev, struct sk_buff *skb)
 		data->cd_info.cnt = 0;
 
 		/* It is supposed coredump can be done within 5 seconds */
+#ifdef CONFIG_DEV_COREDUMP
+		/* Linux 6.4 only declares hdev->dump with CONFIG_DEV_COREDUMP.
+		 * Without it this function has already returned above.
+		 */
 		schedule_delayed_work(&hdev->dump.dump_timeout,
 				      msecs_to_jiffies(5000));
+#endif
 		fallthrough;
 	case HCI_DEVCOREDUMP_ACTIVE:
 	default:

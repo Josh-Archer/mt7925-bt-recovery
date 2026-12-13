@@ -605,6 +605,25 @@ class TestSourceIntegrity(unittest.TestCase):
             "and fall back to kmalloc(sizeof(*dr), GFP_KERNEL)",
         )
 
+    def test_coredump_timeout_guarded_for_kernels_without_dev_coredump(self):
+        """Linux 6.4 has no hdev->dump member unless CONFIG_DEV_COREDUMP is set."""
+        uses = re.findall(r"hdev->dump\b", self.btmtk_c)
+        self.assertEqual(len(uses), 1, "hdev->dump must only be used in the guarded block")
+        self.assertRegex(
+            self.btmtk_c,
+            r"#ifdef CONFIG_DEV_COREDUMP\n"
+            r"(?:\t\t/\*[\s\S]*?\*/\n)?"
+            r"\t\tschedule_delayed_work\(&hdev->dump\.dump_timeout,\n"
+            r"\t\t\t\t      msecs_to_jiffies\(5000\)\);\n"
+            r"#endif\n",
+        )
+        # The guarded block is only reachable when the early return is not taken.
+        body = self.btmtk_c.split("int btmtk_process_coredump(", 1)[1]
+        self.assertLess(
+            body.index("if (!IS_ENABLED(CONFIG_DEV_COREDUMP)) {"),
+            body.index("#ifdef CONFIG_DEV_COREDUMP"),
+        )
+
     def test_min_kernel_version_error_guard(self):
         """Ensure btmtk.c guards against kernels older than 6.4 with a compile-time #error."""
         pattern = re.compile(

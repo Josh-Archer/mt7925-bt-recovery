@@ -54,6 +54,9 @@ make -C "$kdir" -s defconfig
 make -C "$kdir" -s olddefconfig
 grep -E '^CONFIG_BT_MTK=[ym]$' "$kdir/.config"
 grep -E '^CONFIG_BT_HCIBTUSB_MTK=y$' "$kdir/.config"
+# Both settings must build. Linux 6.4 only declares hdev->dump with
+# CONFIG_DEV_COREDUMP, and defconfig leaves it off there.
+grep -E '^(# )?CONFIG_DEV_COREDUMP[= ]' "$kdir/.config" || echo "CONFIG_DEV_COREDUMP is not set"
 make -C "$kdir" -s -j"$jobs" modules_prepare
 
 prepared="$(make -C "$kdir" -s kernelrelease)"
