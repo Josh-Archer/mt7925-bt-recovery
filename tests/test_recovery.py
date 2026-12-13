@@ -113,6 +113,32 @@ class TestSourceIntegrity(unittest.TestCase):
             "every README source path and dkms -v argument must match dkms.conf PACKAGE_VERSION",
         )
 
+    def test_readme_documents_upgrade_from_older_version(self):
+        """An existing install must be removed before the current version is added."""
+        version = re.search(r'^PACKAGE_VERSION="([^"]+)"$', self.dkms_conf, re.MULTILINE).group(1)
+        match = re.search(r"^## Upgrade from [^\n]*\n(.*?)(?=^## |\Z)", self.readme, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "README must have an upgrade section")
+        section = match.group(1)
+
+        # The old version is a shell variable so the section never pins a stale
+        # version in a path that test_release_version_agrees_everywhere checks.
+        remove = 'sudo dkms remove -m mt7925-bt-recovery -v "$OLD" --all'
+        steps = [
+            "OLD=0.2.0",
+            remove,
+            'sudo rm -rf "/usr/src/mt7925-bt-recovery-$OLD"',
+            "git pull",
+            f"sudo install -d /usr/src/mt7925-bt-recovery-{version}",
+            f"sudo dkms add -m mt7925-bt-recovery -v {version}",
+            f"sudo dkms install -m mt7925-bt-recovery -v {version}",
+            "cat /sys/module/btmtk/version",
+        ]
+        positions = []
+        for step in steps:
+            self.assertIn(step, section, f"upgrade section must contain: {step}")
+            positions.append(section.index(step))
+        self.assertEqual(positions, sorted(positions), "upgrade steps must appear in order")
+
     def test_fw_dl_retry_bounds_defined_in_header(self):
         """Ensure firmware-download retry default and bounds are defined in btmtk.h."""
         expected = {
