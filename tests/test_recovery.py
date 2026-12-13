@@ -112,6 +112,91 @@ class TestSourceIntegrity(unittest.TestCase):
         )
         self.assertNotIn("continue-on-error", workflow)
 
+    def _workflow(self):
+        path = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+
+    def _matrix_kernels(self):
+        entries = re.findall(
+            r"(?m)^          - kernel: (\d+)\.(\d+)\.(\d+)\n            sha256: ([0-9a-f]{64})$",
+            self._workflow(),
+        )
+        return [(int(a), int(b), int(c), sha) for a, b, c, sha in entries]
+
+    def test_ci_builds_against_a_kernel_on_each_side_of_every_version_gate(self):
+        """The kernel matrix must compile both branches of each LINUX_VERSION_CODE gate."""
+        workflow = self._workflow()
+        self.assertRegex(
+            workflow,
+            r'(?m)^\s+run: scripts/build-against-kernel\.sh "\$KERNEL_VERSION" "\$KERNEL_SHA256"$',
+        )
+        kernels = [k[:2] for k in self._matrix_kernels()]
+        self.assertEqual(len(kernels), len(set(kernels)), "one matrix entry per kernel series")
+
+        # Every gate in btmtk.c, so a new gate cannot be added without a
+        # matrix entry that exercises it.
+        gates = sorted(
+            {
+                (int(a), int(b))
+                for a, b in re.findall(
+                    r"LINUX_VERSION_CODE\s*(?:>=|<)\s*KERNEL_VERSION\(\s*(\d+)\s*,\s*(\d+)\s*,\s*0\s*\)",
+                    self.btmtk_c,
+                )
+            }
+        )
+        self.assertEqual(gates, [(6, 4), (6, 12), (7, 0)])
+        floor = gates[0]
+        self.assertIn(floor, kernels, "the matrix must build the oldest supported series")
+        self.assertEqual(min(kernels), floor, "the matrix must not claim kernels below the floor")
+        for gate in gates[1:]:
+            self.assertIn(gate, kernels, f"the matrix must build the first series at gate {gate}")
+            self.assertTrue(
+                any(floor <= k < gate for k in kernels),
+                f"the matrix must build a series below gate {gate}",
+            )
+        # The last series before the unaligned.h move is the closest check of
+        # the fallback include.
+        self.assertIn((6, 11), kernels)
+
+    def test_kernel_matrix_builds_with_and_without_dev_coredump(self):
+        """Distribution kernels set CONFIG_DEV_COREDUMP and defconfig does not; both must build."""
+        path = os.path.join(REPO_ROOT, "scripts", "build-against-kernel.sh")
+        with open(path, "r", encoding="utf-8") as f:
+            script = f.read()
+        calls = re.findall(r"(?m)^\s*build_module ([yn])$", script)
+        self.assertEqual(calls, ["n", "y"])
+        # The second build must fail rather than silently repeat the first.
+        self.assertIn('error: could not enable CONFIG_DEV_COREDUMP', script)
+        self.assertLess(
+            script.index("could not enable CONFIG_DEV_COREDUMP"),
+            script.rindex("build_module y"),
+        )
+
+    def test_readme_lists_the_kernels_ci_builds(self):
+        match = re.search(r"^## Requirements\n(.*?)(?=^## )", self.readme, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "README must have a Requirements section")
+        sentence = re.search(r"builds the module\s+against Linux ([^\n]*(?:\n[^\n]+)*?)\. ", match.group(1))
+        self.assertIsNotNone(sentence, "README must say which kernels CI builds against")
+        listed = re.findall(r"(\d+)\.(\d+)", sentence.group(1))
+        self.assertEqual(
+            [(int(a), int(b)) for a, b in listed],
+            sorted(k[:2] for k in self._matrix_kernels()),
+            "README kernel list must match the CI matrix",
+        )
+
+    def test_ci_checks_release_consistency_on_tags(self):
+        workflow = self._workflow()
+        triggers = workflow.split("\njobs:", 1)[0]
+        self.assertRegex(triggers, r"(?m)^    tags: \['v\*'\]$", "CI must run on release tags")
+        self.assertIn(
+            "RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}", workflow
+        )
+        self.assertRegex(
+            workflow,
+            r'(?m)^\s+run: scripts/check-release-consistency\.sh \$\{RELEASE_TAG:\+"\$RELEASE_TAG"\}$',
+        )
+
     def test_release_version_agrees_everywhere(self):
         """dkms.conf, the module VERSION string, and every README path must name one version."""
         dkms = re.findall(r'^PACKAGE_VERSION="([^"]+)"$', self.dkms_conf, re.MULTILINE)
@@ -532,6 +617,27 @@ class TestSourceIntegrity(unittest.TestCase):
             pattern,
             "btmtk.c must guard kmalloc_obj with LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0) "
             "and fall back to kmalloc(sizeof(*dr), GFP_KERNEL)",
+        )
+
+    def test_coredump_timeout_guarded_for_kernels_without_dev_coredump(self):
+        """Linux 6.4 has no hdev->dump member unless CONFIG_DEV_COREDUMP is set."""
+        # Count uses in code only; the comment beside the guard names the member too.
+        code = re.sub(r"/\*[\s\S]*?\*/", "", self.btmtk_c)
+        uses = re.findall(r"hdev->dump\b", code)
+        self.assertEqual(len(uses), 1, "hdev->dump must only be used in the guarded block")
+        self.assertRegex(
+            self.btmtk_c,
+            r"#ifdef CONFIG_DEV_COREDUMP\n"
+            r"(?:\t\t/\*[\s\S]*?\*/\n)?"
+            r"\t\tschedule_delayed_work\(&hdev->dump\.dump_timeout,\n"
+            r"\t\t\t\t      msecs_to_jiffies\(5000\)\);\n"
+            r"#endif\n",
+        )
+        # The guarded block is only reachable when the early return is not taken.
+        body = self.btmtk_c.split("int btmtk_process_coredump(", 1)[1]
+        self.assertLess(
+            body.index("if (!IS_ENABLED(CONFIG_DEV_COREDUMP)) {"),
+            body.index("#ifdef CONFIG_DEV_COREDUMP"),
         )
 
     def test_min_kernel_version_error_guard(self):
@@ -1514,6 +1620,106 @@ class TestModuleSigning(unittest.TestCase):
         with open(local_mod, "rb") as f:
             self.assertEqual(f.read(), b"built uninstalled module")
         self.assertFalse(os.path.exists(log), "sign-file must not run when no DKMS module is installed")
+
+
+class TestReleaseConsistencyScript(unittest.TestCase):
+    """scripts/check-release-consistency.sh must reject every kind of version drift."""
+
+    SCRIPT = os.path.join(REPO_ROOT, "scripts", "check-release-consistency.sh")
+    FILES = ("dkms.conf", "btmtk.c", "README.md")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="mt7925-release-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = self._tmp.name
+        for name in self.FILES:
+            with open(os.path.join(REPO_ROOT, name), "r", encoding="utf-8") as f:
+                self._write(name, f.read())
+        with open(os.path.join(self.root, "dkms.conf"), "r", encoding="utf-8") as f:
+            self.version = re.search(r'^PACKAGE_VERSION="([^"]+)"$', f.read(), re.MULTILINE).group(1)
+        major, minor, patch = self.version.split(".")
+        self.other = f"{major}.{minor}.{int(patch) + 1}"
+
+    def _write(self, name, text):
+        with open(os.path.join(self.root, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _edit(self, name, old, new, count=-1):
+        path = os.path.join(self.root, name)
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(old, text)
+        self._write(name, text.replace(old, new, count))
+
+    def _run(self, *args):
+        env = dict(os.environ, REPO_ROOT=self.root)
+        return subprocess.run(
+            [self.SCRIPT, *args], capture_output=True, text=True, env=env, check=False
+        )
+
+    def test_script_is_executable(self):
+        self.assertTrue(os.access(self.SCRIPT, os.X_OK))
+
+    def test_current_tree_is_consistent(self):
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"version {self.version} is consistent", res.stdout)
+
+    def test_matching_tag_is_accepted(self):
+        for tag in (f"v{self.version}", f"refs/tags/v{self.version}"):
+            with self.subTest(tag=tag):
+                res = self._run(tag)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_mismatched_tag_is_rejected(self):
+        for tag in (f"v{self.other}", self.version, f"v{self.version}-rc1", f"v{self.version}.1"):
+            with self.subTest(tag=tag):
+                res = self._run(tag)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn("does not match", res.stderr)
+
+    def test_dkms_bump_alone_is_rejected(self):
+        self._edit("dkms.conf", f'PACKAGE_VERSION="{self.version}"', f'PACKAGE_VERSION="{self.other}"')
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("btmtk.c VERSION", res.stderr)
+        self.assertIn("README.md names version", res.stderr)
+
+    def test_module_version_drift_is_rejected(self):
+        self._edit("btmtk.c", f'"{self.version}"', f'"{self.other}"')
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("btmtk.c VERSION", res.stderr)
+        self.assertNotIn("README.md", res.stderr)
+
+    def test_single_stale_readme_path_is_rejected(self):
+        self._edit(
+            "README.md",
+            f"sudo dkms install -m mt7925-bt-recovery -v {self.version}",
+            f"sudo dkms install -m mt7925-bt-recovery -v {self.other}",
+            count=1,
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn(f"README.md names version {self.other}", res.stderr)
+        self.assertNotIn("btmtk.c", res.stderr)
+
+    def test_malformed_or_missing_package_version_is_rejected(self):
+        self._edit("dkms.conf", f'PACKAGE_VERSION="{self.version}"', 'PACKAGE_VERSION="0.2"')
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("MAJOR.MINOR.PATCH", res.stderr)
+
+        self._edit("dkms.conf", 'PACKAGE_VERSION="0.2"\n', "")
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("exactly once", res.stderr)
+
+    def test_readme_without_versions_is_rejected(self):
+        self._write("README.md", "# MT7925 Bluetooth recovery\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("names no version", res.stderr)
 
 
 class TestKernelModuleBuild(unittest.TestCase):

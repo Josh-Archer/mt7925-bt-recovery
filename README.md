@@ -10,7 +10,10 @@ It is an out-of-tree backport for the Linux `btmtk` driver.
 
 ## Requirements
 
-Linux 6.4 or newer (tested on 6.8, 6.17, 7.0).
+Linux 6.4 or newer, configured with `CONFIG_BT_MTK` (distribution kernels that
+support MediaTek Bluetooth have it). Every pull request builds the module
+against Linux 6.4, 6.6, 6.11, 6.12, 6.18, 7.0 and 7.3. It has been tested on
+machines running 6.8, 6.17 and 7.0.
 
 ## Install (Ubuntu/Debian)
 
